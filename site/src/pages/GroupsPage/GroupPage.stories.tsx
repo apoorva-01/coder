@@ -267,7 +267,7 @@ const memberWithSpend = (
 		current_spend_micros: 1_345_000_000,
 		spend_limit_micros: 9_000_000_000,
 		effective_group_id: MockGroupWithoutMembers.id,
-		limit_source: "override",
+		limit_source: "user_override",
 		...overrides,
 	},
 });

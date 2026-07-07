@@ -102,7 +102,7 @@ export const Custom: Story = {
 		costControl: costControl({
 			current_spend_micros: 7_175_000_000,
 			spend_limit_micros: 9_000_000_000,
-			limit_source: "override",
+			limit_source: "user_override",
 		}),
 	},
 	play: async ({ canvasElement }) => {

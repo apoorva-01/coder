@@ -49,7 +49,7 @@ export const GroupMemberBudgetCells: FC<{
 			if (name) {
 				budgetGroup = (
 					<Badge size="sm">
-						{costControl.limit_source === "override"
+						{costControl.limit_source === "user_override"
 							? `${name} (individual)`
 							: name}
 					</Badge>
@@ -138,7 +138,7 @@ const BudgetAmount: FC<{
 		);
 	}
 
-	const sub = `${costControl.limit_source === "override" ? "Custom" : "Group"} limit ${formatBudgetUSD(limit)}`;
+	const sub = `${costControl.limit_source === "user_override" ? "Custom" : "Group"} limit ${formatBudgetUSD(limit)}`;
 	return (
 		<div className="flex flex-col gap-0.5">
 			<span>
