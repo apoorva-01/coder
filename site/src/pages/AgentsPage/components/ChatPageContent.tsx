@@ -1,4 +1,11 @@
-import { type FC, Profiler, type ReactNode, useEffect, useRef } from "react";
+import {
+	type FC,
+	Profiler,
+	type ReactNode,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { useMutation, useQuery, useQueryClient } from "react-query";
 import { toast } from "sonner";
 import type { UrlTransform } from "streamdown";
@@ -9,7 +16,14 @@ import { cn } from "#/utils/cn";
 import { useChatDraftAttachments } from "../hooks/useChatDraftAttachments";
 import { chatWidthClass, useChatFullWidth } from "../hooks/useChatFullWidth";
 import { useFileAttachments } from "../hooks/useFileAttachments";
-import { getChatFileURL } from "../utils/chatAttachments";
+import {
+	useWorkspaceFileUploads,
+	type WorkspaceFileUpload,
+} from "../hooks/useWorkspaceFileUploads";
+import {
+	getChatFileURL,
+	isWorkspaceFileReferencePart,
+} from "../utils/chatAttachments";
 import { getProviderForModelOption } from "../utils/modelOptions";
 import type { ChatDetailError } from "../utils/usageLimitMessage";
 import {
@@ -151,15 +165,25 @@ export type PendingAttachment = {
 	mediaType: string;
 };
 
+export type PendingWorkspaceUpload = {
+	path: string;
+	name: string;
+	size: number;
+	mediaType: string;
+};
+
+export type SendChatMessageOptions = {
+	message: string;
+	attachments?: readonly PendingAttachment[];
+	workspaceUploads?: readonly PendingWorkspaceUpload[];
+};
+
 interface ChatPageInputProps {
 	// Organization that owns this chat. Used to scope file uploads.
 	organizationId: string | undefined;
 	store: ChatStoreHandle;
 	compressionThreshold: number | undefined;
-	onSend: (
-		message: string,
-		attachments?: readonly PendingAttachment[],
-	) => Promise<void> | void;
+	onSend: (options: SendChatMessageOptions) => Promise<void> | void;
 	sendShortcut: AgentChatSendShortcut;
 	onDeleteQueuedMessage: (id: number) => Promise<void>;
 	onPromoteQueuedMessage: (id: number) => Promise<void>;
@@ -328,6 +352,17 @@ export const ChatPageInput: FC<ChatPageInputProps> = ({
 	const composeAttachments = useChatDraftAttachments(organizationId, chatId, {
 		provider: getProviderForModelOption(modelOptions, selectedModel),
 	});
+	const composeWorkspaceUploads = useWorkspaceFileUploads(
+		chatId,
+		workspace?.id,
+	);
+	const editWorkspaceUploads = useWorkspaceFileUploads(chatId, workspace?.id);
+	// Workspace file references preserved from the message being
+	// edited. They are already uploaded; editing only re-references
+	// them (or drops them when the chip is removed).
+	const [preservedWorkspaceUploads, setPreservedWorkspaceUploads] = useState<
+		readonly WorkspaceFileUpload[]
+	>([]);
 	const editAttachments = useFileAttachments(organizationId, {
 		provider: getProviderForModelOption(modelOptions, selectedModel),
 	});
@@ -352,6 +387,8 @@ export const ChatPageInput: FC<ChatPageInputProps> = ({
 	// draft. Clear them when navigation changes the chat scope.
 	const editScopeRef = useRef({ organizationId, chatId });
 
+	const { reset: resetEditWorkspaceUploads } = editWorkspaceUploads;
+
 	useEffect(() => {
 		const previous = editScopeRef.current;
 		const scopeChanged =
@@ -359,8 +396,23 @@ export const ChatPageInput: FC<ChatPageInputProps> = ({
 		editScopeRef.current = { organizationId, chatId };
 		if (scopeChanged) {
 			resetEditAttachments();
+			setPreservedWorkspaceUploads([]);
 		}
 	}, [organizationId, chatId, resetEditAttachments]);
+
+	// Preserved references point at files inside the bound workspace's
+	// filesystem. Rebinding or clearing the workspace mid-edit makes
+	// them unreadable for the agent, so drop them (regular attachments
+	// are chat files and survive workspace changes).
+	const workspaceId = workspace?.id;
+	const editWorkspaceScopeRef = useRef(workspaceId);
+	useEffect(() => {
+		if (editWorkspaceScopeRef.current === workspaceId) {
+			return;
+		}
+		editWorkspaceScopeRef.current = workspaceId;
+		setPreservedWorkspaceUploads([]);
+	}, [workspaceId]);
 
 	// Pre-populate the edit bucket from existing file blocks only
 	// while explicitly editing a message.
@@ -368,6 +420,28 @@ export const ChatPageInput: FC<ChatPageInputProps> = ({
 		if (!isEditing) {
 			return;
 		}
+		// Workspace file references from the edited message become
+		// preserved (already-uploaded) entries so they survive the
+		// edit unless explicitly removed.
+		resetEditWorkspaceUploads();
+		setPreservedWorkspaceUploads(
+			(editingFileBlocks ?? []).filter(isWorkspaceFileReferencePart).map(
+				(part, i): WorkspaceFileUpload => ({
+					id: `preserved-${i}-${part.workspace_file_path}`,
+					file: new File([], part.workspace_file_name, {
+						type: part.workspace_file_media_type || "application/octet-stream",
+					}),
+					status: "uploaded",
+					response: {
+						path: part.workspace_file_path,
+						name: part.workspace_file_name,
+						size: part.workspace_file_size,
+						media_type:
+							part.workspace_file_media_type || "application/octet-stream",
+					},
+				}),
+			),
+		);
 		if (!editingFileBlocks || editingFileBlocks.length === 0) {
 			setEditAttachments([]);
 			setEditUploadStates(new Map());
@@ -407,6 +481,7 @@ export const ChatPageInput: FC<ChatPageInputProps> = ({
 		setEditAttachments,
 		setEditPreviewUrls,
 		setEditUploadStates,
+		resetEditWorkspaceUploads,
 	]);
 
 	// Exiting edit mode should only clear the edit bucket. Compose draft
@@ -414,20 +489,51 @@ export const ChatPageInput: FC<ChatPageInputProps> = ({
 	useEffect(() => {
 		if (wasEditingRef.current && !isEditing) {
 			resetEditAttachments();
+			resetEditWorkspaceUploads();
+			setPreservedWorkspaceUploads([]);
 		}
 		wasEditingRef.current = isEditing;
-	}, [isEditing, resetEditAttachments]);
+	}, [isEditing, resetEditAttachments, resetEditWorkspaceUploads]);
 
 	const isStreaming =
 		hasStreamState || chatStatus === "running" || chatStatus === "pending";
+
+	// The workspace upload affordance requires an existing chat bound
+	// to a workspace whose agent is connected; the agent writes the
+	// bytes into its home directory.
+	const canUploadWorkspaceFiles = Boolean(
+		chatId && workspace && workspaceAgent?.status === "connected",
+	);
+	const modeWorkspaceUploads = isEditing
+		? editWorkspaceUploads
+		: composeWorkspaceUploads;
+	const visibleWorkspaceUploads = isEditing
+		? [...preservedWorkspaceUploads, ...editWorkspaceUploads.uploads]
+		: composeWorkspaceUploads.uploads;
+	const handleRemoveWorkspaceUpload = (id: string) => {
+		if (
+			isEditing &&
+			preservedWorkspaceUploads.some((upload) => upload.id === id)
+		) {
+			setPreservedWorkspaceUploads((current) =>
+				current.filter((upload) => upload.id !== id),
+			);
+			return;
+		}
+		modeWorkspaceUploads.remove(id);
+	};
 
 	const inputElement = (
 		<AgentChatInput
 			onSend={(message) => {
 				void (async () => {
-					const hasActiveUploads = attachments.some((file) =>
-						isUploadInProgress(uploadStates.get(file)),
-					);
+					const hasActiveUploads =
+						attachments.some((file) =>
+							isUploadInProgress(uploadStates.get(file)),
+						) ||
+						visibleWorkspaceUploads.some(
+							(upload) => upload.status === "uploading",
+						);
 					if (hasActiveUploads) {
 						toast.warning("Wait for file uploads to finish before sending.");
 						return;
@@ -450,23 +556,55 @@ export const ChatPageInput: FC<ChatPageInputProps> = ({
 							});
 						}
 					}
+					const pendingWorkspaceUploads: PendingWorkspaceUpload[] = [];
+					let skippedWorkspaceErrors = 0;
+					for (const upload of visibleWorkspaceUploads) {
+						if (upload.status === "error") {
+							skippedWorkspaceErrors++;
+							continue;
+						}
+						if (upload.status === "uploaded" && upload.response) {
+							pendingWorkspaceUploads.push({
+								path: upload.response.path,
+								name: upload.response.name,
+								size: upload.response.size,
+								mediaType: upload.response.media_type,
+							});
+						}
+					}
 					if (skippedErrors > 0) {
 						toast.warning(
 							`${skippedErrors} attachment${skippedErrors > 1 ? "s" : ""} could not be sent (upload failed)`,
 						);
 					}
-					const attachmentArg =
+					if (skippedWorkspaceErrors > 0) {
+						toast.warning(
+							`${skippedWorkspaceErrors} workspace file${skippedWorkspaceErrors > 1 ? "s" : ""} could not be sent (upload failed)`,
+						);
+					}
+					const attachmentsArg =
 						pendingAttachments.length > 0 ? pendingAttachments : undefined;
+					const workspaceUploadsArg =
+						pendingWorkspaceUploads.length > 0
+							? pendingWorkspaceUploads
+							: undefined;
 					try {
-						await onSend(message, attachmentArg);
+						await onSend({
+							message,
+							attachments: attachmentsArg,
+							workspaceUploads: workspaceUploadsArg,
+						});
 					} catch {
 						// Attachments preserved for retry on failure.
 						return;
 					}
 					if (isEditing) {
 						editAttachments.resetAttachments();
+						resetEditWorkspaceUploads();
+						setPreservedWorkspaceUploads([]);
 					} else {
 						composeAttachments.resetAttachments();
+						composeWorkspaceUploads.reset();
 					}
 				})();
 			}}
@@ -477,6 +615,13 @@ export const ChatPageInput: FC<ChatPageInputProps> = ({
 			uploadStates={uploadStates}
 			previewUrls={previewUrls}
 			textContents={textContents}
+			workspaceUploads={{
+				uploads: visibleWorkspaceUploads,
+				onAttach: canUploadWorkspaceFiles
+					? modeWorkspaceUploads.attach
+					: undefined,
+				onRemove: handleRemoveWorkspaceUpload,
+			}}
 			inputRef={inputRef}
 			initialValue={initialValue}
 			initialEditorState={initialEditorState}
