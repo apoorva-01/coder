@@ -14,6 +14,8 @@ import { GroupMemberBudgetCells } from "./GroupMemberBudgetCells";
 
 const group = MockGroupWithoutMembers;
 const testId = "member-ai-budget-member-1";
+// Escaped so the emdash lint doesn't flag a literal.
+const emDash = "\u2014";
 
 // Cost control governed by the viewed group; each story overrides per state.
 const costControl = (
@@ -79,6 +81,24 @@ export const Unlimited: Story = {
 		).toBeInTheDocument();
 		const body = await openInfo(canvasElement);
 		await expect(await body.findByText(/isn't restricted/)).toBeInTheDocument();
+	},
+};
+
+// Group budget of exactly $0: disables AI spending, distinct from Unlimited.
+export const None: Story = {
+	args: {
+		costControl: costControl({
+			spend_limit_micros: 0,
+			effective_group_id: group.organization_id,
+		}),
+	},
+	play: async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await expect(await canvas.findByTestId(testId)).toHaveTextContent("None");
+		const body = await openInfo(canvasElement);
+		await expect(
+			await body.findByText(/no AI spending allowance/),
+		).toBeInTheDocument();
 	},
 };
 
@@ -166,14 +186,14 @@ export const NotAttributed: Story = {
 		await expect(await canvas.findByText("developer")).toBeInTheDocument();
 		const body = await openInfo(canvasElement);
 		await expect(
-			await body.findByText(/This spend happened in the/),
+			await body.findByText(/None of this user's spend counts against/),
 		).toHaveTextContent(
-			"This spend happened in the Front-End group, but this user's AI budget is managed by the developer group, so it isn't counted here.",
+			"None of this user's spend counts against the Front-End group. It is managed by the developer group.",
 		);
 	},
 };
 
-// Governed by a group that can't be resolved (e.g. another org): no badge.
+// Governed by a group that can't be resolved (e.g. another org): no spend shown.
 export const NotAttributedUnknownGroup: Story = {
 	args: {
 		costControl: costControl({
@@ -192,11 +212,12 @@ export const NotAttributedUnknownGroup: Story = {
 	play: async ({ canvasElement }) => {
 		const canvas = within(canvasElement);
 		const cell = await canvas.findByTestId(testId);
-		await expect(cell).toHaveTextContent("$456 USD");
-		await expect(cell).toHaveTextContent("Not attributed to this group");
+		await expect(cell).toHaveTextContent(emDash);
+		await expect(cell).not.toHaveTextContent("$456");
+		await expect(canvas.getByText("Another org")).toBeInTheDocument();
 		const body = await openInfo(canvasElement);
 		await expect(
-			await body.findByText(/managed by another group/),
+			await body.findByText(/managed by another org and isn't visible here/),
 		).toBeInTheDocument();
 	},
 };

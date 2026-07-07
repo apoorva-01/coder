@@ -401,8 +401,8 @@ export const AIBudgetActionDisabledForOtherGroup: Story = {
 	},
 };
 
-// effective_group_id null: spend is unattributed here; dialog marks no
-// "(default)".
+// effective_group_id null: no governing group resolves, so the spend isn't
+// shown; dialog marks no "(default)".
 export const WithMemberAIBudgetWithoutEffectiveGroup: Story = {
 	parameters: {
 		features: ["aibridge"],
@@ -438,14 +438,13 @@ export const WithMemberAIBudgetWithoutEffectiveGroup: Story = {
 		const cell = await canvas.findByTestId(
 			`member-ai-budget-${MockUserOwner.id}`,
 		);
-		await expect(cell).toHaveTextContent("$1,345 USD");
-		await expect(cell).toHaveTextContent("Not attributed to this group");
+		await expect(cell).not.toHaveTextContent("$1,345");
 		// Generic fallback when no governing group name resolves.
 		await userEvent.click(
 			within(cell).getByRole("button", { name: "More info" }),
 		);
 		await expect(
-			await body.findByText(/managed by another group/),
+			await body.findByText(/managed by another org/),
 		).toBeInTheDocument();
 		await userEvent.keyboard("{Escape}");
 
@@ -505,6 +504,165 @@ export const OpenAIBudgetForCurrentGroupMember: Story = {
 		await userEvent.click(await body.findByText("Override group budget"));
 		await expect(
 			await body.findByText("Front-End (default)"),
+		).toBeInTheDocument();
+	},
+};
+
+// One row per AI budget/cost-control state; per-state details are covered by
+// GroupMemberBudgetCells.stories.
+const showcaseMember = (
+	overrides: Partial<ReducedUser>,
+	costControl: GroupMemberAICostControl,
+): GroupMemberWithAICostControl => ({
+	...MockUserMember,
+	...overrides,
+	ai_cost_control: costControl,
+});
+
+// Doesn't resolve via getGroupById, standing in for a group in another org.
+const unresolvedGroupId = "external-org-group";
+
+export const AIBudgetShowcase: Story = {
+	parameters: {
+		features: ["aibridge"],
+		experiments: ["ai-gateway-cost-control"],
+		queries: [
+			groupQuery(MockGroupWithoutMembers),
+			groupMembersQuery({
+				users: [
+					showcaseMember(
+						{ id: "member-none", username: "alice", name: "Alice Chen" },
+						{
+							current_spend_micros: 0,
+							spend_limit_micros: 0,
+							effective_group_id: MockGroupWithoutMembers.organization_id,
+							limit_source: "group",
+						},
+					),
+					showcaseMember(
+						{ id: "member-unlimited", username: "bob", name: "Bob Diaz" },
+						{
+							current_spend_micros: 0,
+							spend_limit_micros: null,
+							effective_group_id: MockGroupWithoutMembers.organization_id,
+							limit_source: "group",
+						},
+					),
+					showcaseMember(
+						{ id: "member-elsewhere", username: "priya", name: "Priya Nair" },
+						{
+							current_spend_micros: 456_000_000,
+							spend_limit_micros: 7_000_000_000,
+							effective_group_id: unresolvedGroupId,
+							limit_source: "group",
+						},
+					),
+					showcaseMember(
+						{ id: "member-regular", username: "jordan", name: "Jordan Lee" },
+						{
+							current_spend_micros: 3_235_000_000,
+							spend_limit_micros: 7_000_000_000,
+							effective_group_id: MockGroupWithoutMembers.id,
+							limit_source: "group",
+						},
+					),
+					showcaseMember(
+						{
+							id: "member-custom",
+							username: "sam",
+							name: "Sam Okafor",
+							status: "dormant",
+						},
+						{
+							current_spend_micros: 7_175_000_000,
+							spend_limit_micros: 9_000_000_000,
+							effective_group_id: MockGroupWithoutMembers.id,
+							limit_source: "user_override",
+						},
+					),
+					showcaseMember(
+						{ id: "member-near", username: "morgan", name: "Morgan Ito" },
+						{
+							current_spend_micros: 6_735_000_000,
+							spend_limit_micros: 7_000_000_000,
+							effective_group_id: MockGroupWithoutMembers.id,
+							limit_source: "group",
+						},
+					),
+					showcaseMember(
+						{ id: "member-over", username: "casey", name: "Casey Novak" },
+						{
+							current_spend_micros: 7_200_000_000,
+							spend_limit_micros: 7_000_000_000,
+							effective_group_id: MockGroupWithoutMembers.id,
+							limit_source: "group",
+						},
+					),
+					showcaseMember(
+						{
+							id: "member-other-group",
+							username: "riley",
+							name: "Riley Park",
+							status: "suspended",
+						},
+						{
+							current_spend_micros: 456_000_000,
+							spend_limit_micros: 7_000_000_000,
+							effective_group_id: MockGroup2.id,
+							limit_source: "group",
+						},
+					),
+				],
+				count: 8,
+			}),
+			permissionsQuery({ canUpdateGroup: true }),
+			aiSpendQuery,
+			groupBudgetQuery,
+			{
+				key: getGroupByIdQueryKey(unresolvedGroupId, { exclude_members: true }),
+				data: null,
+			},
+			{
+				key: getGroupByIdQueryKey(MockGroup2.id, { exclude_members: true }),
+				data: MockGroup2,
+			},
+		],
+	},
+	play: async ({ canvasElement }) => {
+		const canvas = within(canvasElement);
+		await canvas.findByRole("table", { name: "Group members" });
+
+		await expect(
+			await canvas.findByTestId("member-ai-budget-member-none"),
+		).toHaveTextContent("None");
+		await expect(
+			await canvas.findByTestId("member-ai-budget-member-unlimited"),
+		).toHaveTextContent("Unlimited");
+		await expect(
+			await canvas.findByTestId("member-ai-budget-member-regular"),
+		).toHaveTextContent("$3,235 USD");
+		await expect(
+			await canvas.findByTestId("member-ai-budget-member-custom"),
+		).toHaveTextContent("$7,175 USD");
+		await expect(
+			await canvas.findByTestId("member-ai-budget-member-other-group"),
+		).toHaveTextContent("Not attributed to this group");
+
+		// Governed by an unresolvable (cross-org) group: no dollar figure shown.
+		const elsewhereCell = await canvas.findByTestId(
+			"member-ai-budget-member-elsewhere",
+		);
+		await expect(elsewhereCell).not.toHaveTextContent("$456");
+
+		// The $0 group budget and no-budget-configured cases read distinctly.
+		const body = within(document.body);
+		await userEvent.click(
+			within(
+				await canvas.findByTestId("member-ai-budget-member-none"),
+			).getByRole("button", { name: "More info" }),
+		);
+		await expect(
+			await body.findByText(/no AI spending allowance/),
 		).toBeInTheDocument();
 	},
 };

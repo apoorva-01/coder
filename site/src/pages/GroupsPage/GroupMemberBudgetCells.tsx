@@ -45,16 +45,17 @@ export const GroupMemberBudgetCells: FC<{
 		if (effectiveIsEveryone) {
 			budgetGroup = <Badge size="sm">Everyone (not allocated)</Badge>;
 		} else if (effectiveGroupID !== null) {
+			// "Another org" when the governing group can't be resolved.
 			const name = effectiveIsThisGroup ? groupName : effectiveGroupName;
-			if (name) {
-				budgetGroup = (
-					<Badge size="sm">
-						{costControl.limit_source === "user_override"
+			budgetGroup = (
+				<Badge size="sm">
+					{name
+						? costControl.limit_source === "user_override"
 							? `${name} (individual)`
-							: name}
-					</Badge>
-				);
-			}
+							: name
+						: "Another org"}
+				</Badge>
+			);
 		}
 	}
 
@@ -89,9 +90,17 @@ const BudgetAmount: FC<{
 }> = ({ costControl, groupName, notAttributed, effectiveGroupName }) => {
 	const spend = costControl.current_spend_micros;
 
-	// Governed by another group: the spend happened here but isn't counted
-	// against this group's budget.
+	// Governed by another group. If it can't be resolved (e.g. another org),
+	// the spend isn't shown either.
 	if (notAttributed) {
+		if (!effectiveGroupName) {
+			return (
+				<LabelWithInfo
+					label={emDash}
+					message="This user's AI budget is managed by another org and isn't visible here."
+				/>
+			);
+		}
 		return (
 			<div className="flex flex-col gap-0.5">
 				<span className="flex items-center gap-1">
@@ -103,21 +112,17 @@ const BudgetAmount: FC<{
 					</span>
 					<InfoIconTooltip
 						message={
-							effectiveGroupName ? (
-								<>
-									This spend happened in the{" "}
-									<span className="font-medium text-content-primary">
-										{groupName}
-									</span>{" "}
-									group, but this user's AI budget is managed by the{" "}
-									<span className="font-medium text-content-primary">
-										{effectiveGroupName}
-									</span>{" "}
-									group, so it isn't counted here.
-								</>
-							) : (
-								"This spend happened in this group, but this user's AI budget is managed by another group, so it isn't counted here."
-							)
+							<>
+								None of this user's spend counts against the{" "}
+								<span className="font-medium text-content-primary">
+									{groupName}
+								</span>{" "}
+								group. It is managed by the{" "}
+								<span className="font-medium text-content-primary">
+									{effectiveGroupName}
+								</span>{" "}
+								group.
+							</>
 						}
 					/>
 				</span>
@@ -133,7 +138,16 @@ const BudgetAmount: FC<{
 		return (
 			<LabelWithInfo
 				label="Unlimited"
-				message="None of this user's groups have an AI budget configured, so their AI spend isn't restricted."
+				message="None of this user's groups have an AI budget configured, so their AI usage isn't restricted."
+			/>
+		);
+	}
+	// A $0 budget disables spending, distinct from no budget configured.
+	if (limit === 0) {
+		return (
+			<LabelWithInfo
+				label="None"
+				message="This user's group(s) have an AI budget of $0, so they have no AI spending allowance."
 			/>
 		);
 	}
